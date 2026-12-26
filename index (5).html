@@ -1,0 +1,518 @@
+<!doctype html>
+<html lang="ru"><meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<title>Zenith VR</title>
+<style>body{margin:0;background:#050510;color:#fff;font:18px sans-serif}
+#ui{position:fixed;inset:0 0 auto;padding:20px;text-align:center}button{font-size:24px;padding:12px 28px}</style>
+<div id="ui"><p>Курок: полёт. Grip: захват. Держите корпус и тяните руку врага.</p><p>Выберите героя. Мех: B/Y — пушка, A/X — огонь, сведите руки для мегалазера. Веда: A/X — лис, обе вместе со сложенными руками — дух. Зенит: A/X — тьма, B/Y — лазер. Ульта: нажать на стик при 100%.</p><button data-hero="0">Мика и БРОНТ (мех)</button> <button data-hero="1">Веда (призыв)</button> <button data-hero="2">Зенит</button></div>
+<script src="https://cdnjs.cloudflare.com/ajax/libs/three.js/r128/three.min.js"></script>
+<script>
+const V=()=>new THREE.Vector3();
+const scene=new THREE.Scene(), rig=new THREE.Group();
+const camera=new THREE.PerspectiveCamera(70,innerWidth/innerHeight,0.05,500);
+const renderer=new THREE.WebGLRenderer({antialias:true});
+renderer.setSize(innerWidth,innerHeight); renderer.xr.enabled=true;
+document.body.appendChild(renderer.domElement);
+rig.add(camera); scene.add(rig); camera.position.set(0,1.6,0);
+scene.add(new THREE.AmbientLight(0x445577,0.8));
+const light=new THREE.PointLight(0xffddaa,1.6); light.position.set(30,20,-60); scene.add(light);
+
+// Звёзды и солнце
+const pts=[];
+for(let i=0;i<1500;i++){const p=V().randomDirection?V().randomDirection():V().set(Math.random()-.5,Math.random()-.5,Math.random()-.5).normalize();p.multiplyScalar(200);pts.push(p);}
+scene.add(new THREE.Points(new THREE.BufferGeometry().setFromPoints(pts),new THREE.PointsMaterial({size:0.6})));
+const sun=new THREE.Mesh(new THREE.IcosahedronGeometry(10,4),new THREE.MeshBasicMaterial({color:0xffaa22}));
+sun.position.copy(light.position); scene.add(sun);
+
+// Страж: рэгдолл из точек и связей (Verlet)
+const mat=(c,e=0)=>new THREE.MeshStandardMaterial({color:c,emissive:e,metalness:0.55,roughness:0.32});
+const armor=mat(0x1d5c68), brass=mat(0xc08a30), core=mat(0x8020ff,0x6010cc), Y=new THREE.Vector3(0,1,0);
+const REST=[[0,1.4,0],[0,1.8,0],[0,.95,0],[0,.25,0],[.4,1.52,0],[.62,1.18,0],[.72,.82,.1],[-.4,1.52,0],[-.62,1.18,0],[-.72,.82,.1],[.62,1.18,0],[-.62,1.18,0]].map(a=>V().set(...a));
+const START=V().set(0,0,-2.5), anchor=START.clone();
+const P=REST.map(r=>({p:r.clone().add(START),q:r.clone().add(START),pin:false}));
+let links, torn=Array(6).fill(false), stun=0, dead=0;
+const JOINT=[{p:[4,5,6,10],at:4},{p:[7,8,9,11],at:7},{p:[6,10],at:5},{p:[9,11],at:8},{p:[1],at:1},{p:[3],at:3}];
+const jointOf={1:4,3:5,4:0,5:0,6:2,10:2,7:1,8:1,9:3,11:3};
+const loosePart=i=>JOINT.some((j,k)=>torn[k]&&j.p.includes(i));
+function makeLinks(){links=[[0,1,[4]],[0,2],[2,3,[5]],[1,2,[4]],[0,4,[0]],[2,4,[0]],[1,4,[0,4]],[4,5],[5,10,[2]],[10,6],[0,7,[1]],[2,7,[1]],[1,7,[1,4]],[7,8],[8,11,[3]],[11,9]]
+  .map(([a,b,j=[]])=>({a,b,j,len:REST[a].distanceTo(REST[b])}));}
+makeLinks();
+
+function ball(g,y,sx,sy,sz,m,z=0){const o=new THREE.Mesh(new THREE.IcosahedronGeometry(1,3),m);o.position.set(0,y,z);o.scale.set(sx,sy,sz);g.add(o);return o;}
+function cone(g,len,r1,r2,m){const o=new THREE.Mesh(new THREE.CylinderGeometry(r2,r1,len,16),m);g.add(o);return o;}
+const bones=[];
+function orb(g,p,r,m){const o=new THREE.Mesh(new THREE.SphereGeometry(r,14,10),m);o.position.set(...p);g.add(o);return o;}
+function limb(g,a,b,r,m){const A=V().set(...a),d=V().set(...b).sub(A),o=cone(g,d.length(),r,r*.85,m);
+  o.position.copy(A).addScaledVector(d,.5);o.quaternion.setFromUnitVectors(Y,d.normalize());orb(g,a,r,m);orb(g,b,r*.85,m);}
+function part(a,b,build){const g=new THREE.Group(),len=REST[a].distanceTo(REST[b]);build(g,len);scene.add(g);bones.push({a,b,g});}
+part(2,0,(g,l)=>{cone(g,l,.1,.2,brass);ball(g,l/2,.32,.28,.2,armor);ball(g,l/2,.09,.13,.05,core,.19);});
+part(0,1,(g,l)=>{ball(g,l/2,.13,.19,.15,armor);ball(g,l/2+.02,.1,.02,.02,core,.14);
+  for(const x of [-.17,.17]){const h=cone(g,.34,.05,0,brass);h.position.set(x,l/2+.24,0);h.rotation.z=-Math.sign(x)*.6;}});
+part(2,3,(g,l)=>cone(g,l,.18,0,armor));
+for(const k of [4,7]){
+  part(k,k+1,(g,l)=>{cone(g,l,.07,.05,armor);ball(g,-l/2,.15,.12,.15,brass);});
+  part(k===4?10:11,k+2,(g,l)=>{ball(g,-l/2,.07,.07,.07,core);cone(g,l,.06,.11,armor);
+    for(const x of [-.07,0,.07]){const c=cone(g,.2,.025,0,brass);c.position.set(x,l/2+.08,0);c.rotation.z=-x*4;}});
+}
+
+// Детали Стража
+const [chest,face,hips,...limbs]=bones.map(b=>b.g);
+for(const s of [-1,1]){
+  limb(chest,[.04*s,.22,.17],[.24*s,.12,.13],.06,brass);limb(chest,[.04*s,-.02,.14],[.17*s,.02,.11],.035,brass);
+  for(const i of [0,1,2]){const f=cone(chest,.45-i*.09,.055,0,i?armor:brass);f.position.set(s*(.16+i*.09),.32-i*.13,-.22);f.rotation.set(-.6,0,-s*(.5+i*.35));}
+  limb(face,[.11*s,0,.06],[.04*s,-.14,.13],.03,brass);orb(face,[.15*s,.02,0],.05,core);
+}
+const crest=cone(face,.28,.06,0,core);crest.position.set(0,.3,-.02);
+limbs.forEach((g,i)=>{const c=cone(g,.2,.05,0,i%2?brass:core);c.position.set(0,i%2?0:-.15,-.11);c.rotation.x=-1.9;});
+for(let i=0;i<3;i++){const r=new THREE.Mesh(new THREE.TorusGeometry(.14-i*.03,.02,6,16),brass);r.rotation.x=Math.PI/2;r.position.y=.2-i*.18;hips.add(r);}
+
+// Искры, вспышка, ударная волна
+const N=900, sp=new Float32Array(N*3).fill(9999), sv=[...Array(N)].map(()=>({v:V(),life:0})); let next=0;
+const sg=new THREE.BufferGeometry(); sg.setAttribute('position',new THREE.BufferAttribute(sp,3));
+const sparks=new THREE.Points(sg,new THREE.PointsMaterial({color:0xffc060,size:.035,blending:THREE.AdditiveBlending,depthWrite:false}));
+sparks.frustumCulled=false; scene.add(sparks);
+function spark(at,n,speed,dir){for(let i=0;i<n;i++){const j=next++%N;at.toArray(sp,j*3);
+  sv[j].v.set(Math.random()-.5,Math.random()-.5,Math.random()-.5).multiplyScalar(speed);if(dir)sv[j].v.add(dir);sv[j].life=.3+Math.random()*.6;}}
+const flash=new THREE.PointLight(0xaa66ff,0,5); scene.add(flash);
+const ring=new THREE.Mesh(new THREE.TorusGeometry(.2,.015,8,40),new THREE.MeshBasicMaterial({color:0xcc99ff,transparent:true,opacity:0}));
+scene.add(ring);
+
+// Полосы скорости и затемнение краёв
+const lp=[...Array(90)].map(()=>V().set((Math.random()-.5)*12,(Math.random()-.5)*8+1.5,(Math.random()-.5)*12));
+const la=new Float32Array(90*6), lg=new THREE.BufferGeometry(); lg.setAttribute('position',new THREE.BufferAttribute(la,3));
+const lines=new THREE.LineSegments(lg,new THREE.LineBasicMaterial({color:0x99ddff,transparent:true,opacity:0}));
+lines.frustumCulled=false; rig.add(lines);
+
+// Руки
+const hands=[0,1].map(i=>{const c=renderer.xr.getController(i);rig.add(c);
+  c.add(new THREE.Mesh(new THREE.IcosahedronGeometry(.045,1),mat(0xffcc55,0x553300)));
+  c.addEventListener('connected',e=>c.userData.src=e.data);
+  return {c,orb:c.children[0],pos:V(),target:V(),reach:0,last:V(),btn:[],gear:null,held:-1,was:false,start:0};});
+function buzz(h,p,ms){const a=h.c.userData.src?.gamepad?.hapticActuators?.[0];if(a)a.pulse(p,ms);}
+
+function tear(k){
+  const j=JOINT[k];sfx(900,40,.7,'sawtooth',.3);sfx(200,30,.4,'square',.2);
+  torn[k]=true; links=links.filter(l=>!l.j.includes(k));
+  const sh=P[j.at], away=sh.p.clone().sub(P[0].p).normalize();
+  sh.q.addScaledVector(away,-.04); P[0].q.addScaledVector(away,.04);
+  spark(sh.p,220,4); flash.position.copy(sh.p); flash.intensity=8;
+  ring.position.copy(sh.p); ring.scale.setScalar(.3); ring.material.opacity=1;
+  stun=2; hands.forEach(h=>buzz(h,1,350)); hurtEnemy(8);
+  if(torn.filter(Boolean).length>=4)dead=10;
+}
+function reset(){ehp=100;torn=Array(6).fill(false);makeLinks();anchor.copy(START);
+  P.forEach((n,i)=>{n.p.copy(REST[i]).add(START);n.q.copy(n.p);});}
+
+// Герои
+const HEROES=[{fly:4,reach:.5},{fly:6,reach:.25},{fly:7,reach:.25}];
+let hero=2, dark=0, cool=0, pets=[], cockpit=null; const H=()=>HEROES[hero];
+const box=(w,h,d,m,x,y,z,g)=>{const o=new THREE.Mesh(new THREE.BoxGeometry(w,h,d),m);o.position.set(x,y,z);g.add(o);return o;};
+const steel=mat(0x8a3b22), lime=mat(0x66ffcc,0x118866);
+function setupHero(){
+  dark=cool=0; pets.forEach(p=>scene.remove(p.g)); pets=[];
+  if(cockpit){rig.remove(cockpit);cockpit=null;}
+  hands.forEach(h=>{if(h.gear)h.c.remove(h.gear);h.gear=null;h.held=-1;});
+  hands.forEach(h=>{const g=h.gear=new THREE.Group();h.c.add(g);
+    if(hero===0){
+      cone(g,.3,.07,.11,steel).rotation.x=-Math.PI/2; box(.22,.16,.14,steel,0,0,-.2,g); orb(g,[0,.1,-.2],.035,core);
+      for(const x of [-.07,0,.07]){limb(g,[x,.03,-.27],[x,.02,-.37],.028,brass);limb(g,[x,.02,-.37],[x,-.05,-.4],.024,steel);}
+    }else{
+      const m=hero===1?lime:armor;
+      limb(g,[0,0,.18],[0,0,.04],.045,m); box(.09,.035,.09,m,0,0,-.01,g);
+      for(const x of [-.033,-.011,.011,.033])limb(g,[x,0,-.05],[x,-.012,-.12],.011,m);
+      limb(g,[.05,0,.02],[.09,-.01,-.04],.014,m); orb(g,[0,.025,0],.018,hero===1?brass:core);
+    }});
+  if(hero!==0)return;
+  cockpit=new THREE.Group();rig.add(cockpit);const inner=new THREE.Group();inner.position.y=-1.6;cockpit.add(inner);
+  limb(inner,[-.75,.85,-.8],[.75,.85,-.8],.05,steel); limb(inner,[-.55,2.25,-.75],[.55,2.25,-.75],.035,steel);
+  for(const x of [-1,1]){limb(inner,[.75*x,.85,-.8],[.82*x,1.7,-.75],.045,steel);limb(inner,[.82*x,1.7,-.75],[.55*x,2.25,-.75],.035,steel);
+    orb(inner,[.86*x,1.75,-.6],.14,brass);}
+  box(.4,.12,.05,steel,0,.86,-.77,inner); for(const x of [-.12,0,.12])orb(inner,[x,.89,-.73],.022,x?lime:core);
+}
+function hit(i,dir,power){hurtEnemy(power*40);sfx(180,50,.15);P[i].q.addScaledVector(dir,-power);stun=Math.max(stun,1);spark(P[i].p,25,2);}
+function blast(at){for(const t of targets())if(t.pos.distanceTo(at)<t.r+4)t.hurt(15);sfx(600,40,.6,'sine',.35);P.forEach((n,i)=>{const d=n.p.clone().sub(at);if(d.length()<4)hit(i,d.normalize(),.06);});
+  ring.position.copy(at);ring.scale.setScalar(1);ring.material.opacity=1;flash.position.copy(at);flash.intensity=8;}
+function summon(at){
+  if(pets.length>=4)return;sfx(400,1200,.35,'sine',.2);
+  const g=new THREE.Group();ball(g,0,.07,.07,.13,lime);ball(g,.05,.05,.05,.05,lime,.13);
+  for(const x of [-.03,.03])cone(g,.08,.02,0,lime).position.set(x,.11,.13);
+  const t=cone(g,.22,.04,0,lime);t.position.z=-.2;t.rotation.x=-Math.PI/2;
+  for(const x of [-.05,.05])for(const z of [-.07,.07])limb(g,[x,-.02,z],[x,-.13,z+.02],.018,lime);
+  for(const x of [-.025,.025])orb(g,[x,.07,.175],.009,core);limb(g,[0,0,-.1],[0,.12,-.3],.03,lime);
+  g.position.copy(at);scene.add(g);pets.push({g,v:V(),cool:0,life:20});spark(at,60,2);
+}
+// Урон
+let hp=100, ehp=100, saved=false, atk=5, shots=0, wave=null, waveR=0, giant=null, giantT=0;
+let bolts=[];
+function hurtEnemy(d){if(dead>0)return;charge(d*.8);ehp-=d;if(ehp<=0){ehp=0;dead=10;stun=10;blast0(P[0].p);sfx(300,30,1,'sawtooth',.3);}}
+function blast0(at){spark(at,200,4);flash.position.copy(at);flash.intensity=10;}
+function hurtPlayer(d){hp-=d;sfx(120,60,.3,'sawtooth',.25);hands.forEach(h=>buzz(h,1,200));
+  if(hp<=0){hp=100;rig.position.set(0,0,0);flyVel.set(0,0,0);if(!saved)gap=Math.max(5,gap-10);}}
+const glow=c=>new THREE.MeshBasicMaterial({color:c,transparent:true,opacity:.85,blending:THREE.AdditiveBlending,depthWrite:false});
+function makeBeam(c){const m=new THREE.Mesh(new THREE.CylinderGeometry(1,1,1,10,1,true),glow(c));m.visible=false;scene.add(m);return m;}
+const beams=[makeBeam(0xff3355),makeBeam(0xff3355)], mega=makeBeam(0x55ddff);
+function laser(m,from,dir,r,dps,dt){
+  m.visible=true;m.position.copy(from).addScaledVector(dir,15);m.scale.set(r,30,r);m.quaternion.setFromUnitVectors(Y,dir);
+  const ray=new THREE.Ray(from,dir);
+  for(const t of targets())if(ray.distanceToPoint(t.pos)<r+t.r)t.hurt(dps*dt);
+  const i=P.findIndex(n=>ray.distanceToPoint(n.p)<r+.2);
+  if(i>=0){hurtEnemy(dps*dt);P[i].q.addScaledVector(dir,-dps*dt*.0004);stun=Math.max(stun,.3);spark(P[i].p,3,2);}
+}
+function cannons(){hands.forEach(h=>{h.mode=false;h.morph=0;h.fist=h.can=null;if(hero!==0)return;
+  for(const x of [-1,1]){limb(h.gear,[x*.12,.06,.1],[x*.13,.06,-.24],.032,brass);orb(h.gear,[x*.13,0,-.12],.045,steel);}
+  for(let i=0;i<3;i++){const r=new THREE.Mesh(new THREE.TorusGeometry(.1,.016,8,24),brass);r.position.z=.12-i*.07;h.gear.add(r);}
+  h.fist=new THREE.Group();[...h.gear.children].forEach(o=>h.fist.add(o));h.can=new THREE.Group();h.gear.add(h.fist,h.can);
+  limb(h.can,[0,0,0],[0,0,-.2],.11,steel);for(const x of [-.05,.05])limb(h.can,[x,0,-.18],[x,0,-.48],.035,brass);
+  orb(h.can,[0,.11,-.08],.045,core);h.can.scale.setScalar(.01);});}
+// Дух Веды
+function makeGiant(){
+  const g=new THREE.Group(),m=glow(0x44ffcc);m.opacity=.45;
+  ball(g,0,.9,1.3,.6,m);orb(g,[0,1.9,0],.6,m);for(const x of [-.4,.4]){const c=cone(g,.9,.2,0,m);c.position.set(x,2.6,0);}
+  g.hands=[0,1].map(()=>{const h=new THREE.Group();orb(h,[0,0,0],.35,m);for(const x of [-.22,0,.22])limb(h,[x,0,-.2],[x*1.6,0,-.7],.09,m);scene.add(h);return h;});
+  for(let i=0;i<4;i++){const r=new THREE.Mesh(new THREE.TorusGeometry(.95-i*.09,.05,8,32),m);r.rotation.x=Math.PI/2;r.position.y=.6-i*.4;g.add(r);}
+  for(const x of [-1,1]){orb(g,[x*1.15,.8,0],.4,m);orb(g,[x*.22,2,.55],.11,glow(0xffffff));
+    for(let i=0;i<3;i++)limb(g,[x*.5,-1,-.3],[x*(.9+i*.5),-2+i*.5,-.9],.12,m);}
+  g.last=[V(),V()];scene.add(g);return g;
+}
+function endGiant(){if(!giant)return;scene.remove(giant);giant.hands.forEach(h=>scene.remove(h));giant=null;}
+// A/X и B/Y
+function abilities(dt){
+  cool-=dt;
+  const pads=hands.map(h=>h.c.userData.src?.gamepad);
+  const down=i=>hands.map((h,k)=>!!pads[k]?.buttons[i]?.pressed);
+  const A=down(4),B=down(5);
+  const together=hands[0].pos.distanceTo(hands[1].pos)<.3;
+  const head=camera.getWorldPosition(V());
+  beams.forEach(b=>b.visible=false);mega.visible=false;
+  if(hero===1&&together&&A[0]&&A[1]&&!giant&&cool<=0){giant=makeGiant();giantT=20;cool=1;sfx(100,800,1,'sine',.35);blast0(head);}
+  hands.forEach((h,i)=>{
+    const a=A[i]&&!h.btn[4], b=B[i]&&!h.btn[5];h.btn[4]=A[i];h.btn[5]=B[i];
+    const fwd=V().set(0,0,-1).applyQuaternion(h.c.getWorldQuaternion(Q));
+    const move=h.c.position.clone().sub(h.last).divideScalar(dt).applyQuaternion(rig.quaternion);h.last.copy(h.c.position);
+    if(hero===0){
+      if(b){h.mode=!h.mode;sfx(200,900,.4,'square');spark(h.pos,30,1);}
+      h.morph+=((h.mode?1:0)-h.morph)*Math.min(1,8*dt);
+      if(h.can){h.can.scale.setScalar(Math.max(.01,h.morph));h.fist.scale.setScalar(Math.max(.01,1-h.morph));h.can.rotation.z=(1-h.morph)*6;}
+      if(h.mode&&A[i]){if(!(together&&hands[0].mode&&hands[1].mode&&A[0]&&A[1])){laser(beams[i],h.pos,fwd,.04,14,dt);buzz(h,.3,30);}}
+      else if(!h.mode){
+        if(a&&cool<=0){blast(h.pos.clone().addScaledVector(fwd,1.5));cool=2;}
+        if(move.length()>1.5&&cool<=0){const j=P.findIndex(n=>n.p.distanceTo(h.pos)<.45);if(j>=0){hit(j,move.clone().normalize(),.12);buzz(h,1,120);cool=.3;}}
+      }
+    }
+    if(hero===1&&a&&!giant&&!together)summon(h.pos);
+    if(hero===2){
+      if(a&&cool<=0){if(dark<=0){dark=15;cool=1;}else cool=1.5;blast(h.pos);buzz(h,1,300);}
+      if(B[i]){laser(beams[i],h.pos,fwd,dark>0?.08:.04,dark>0?28:12,dt);buzz(h,.3,30);if(Math.random()<.05)sfx(900,700,.1,'sawtooth',.05);}
+      h.orb.material.color.set(dark>0?0x220033:0xffcc55);h.orb.material.emissive.set(dark>0?0xaa00ff:0x553300);
+      h.orb.scale.setScalar(dark>0?1.6:1);
+    }
+  });
+  if(hero===0&&together&&A[0]&&A[1]&&hands[0].mode&&hands[1].mode){
+    const from=hands[0].pos.clone().add(hands[1].pos).multiplyScalar(.5);
+    const dir=V().set(0,0,-1).applyQuaternion(hands[0].c.getWorldQuaternion(Q));
+    laser(mega,from,dir,.3,45,dt);hands.forEach(h=>buzz(h,1,30));}
+  if(giant){
+    giantT-=dt;const back=camera.getWorldDirection(V());back.y=0;back.normalize();
+    giant.position.copy(head).addScaledVector(back,-2.5);giant.lookAt(head);
+    hands.forEach((h,i)=>{const g=giant.hands[i];g.position.copy(head).addScaledVector(h.pos.clone().sub(head),5);
+      g.quaternion.copy(h.c.getWorldQuaternion(Q));
+      const v=g.position.clone().sub(giant.last[i]).divideScalar(dt);giant.last[i].copy(g.position);
+      P.forEach((n,j)=>{if(v.length()>3&&n.p.distanceTo(g.position)<.9&&stun<=.7){hit(j,v.clone().normalize(),.2);buzz(h,1,150);}});});
+    if(giantT<=0){endGiant();cool=10;}
+  }
+  if(dark>0){dark-=dt;if(dark<=0){cool=10;hands.forEach(h=>{if(h.reach>0)h.held=-1;});}}
+  scene.background=dark>0?new THREE.Color(0x14001f):null;
+  pets=pets.filter(p=>{p.life-=dt;p.cool-=dt;
+    const aim=targets()[0]?.pos||P[0].p;const to=aim.clone().sub(p.g.position);
+    p.v.addScaledVector(to.clone().normalize(),8*dt).multiplyScalar(.98).clampLength(0,4);
+    p.g.position.addScaledVector(p.v,dt);p.g.lookAt(aim);
+    if(to.length()<.6&&p.cool<=0){targets()[0]?.hurt(8);hit(0,p.v.clone().normalize(),.05);p.v.multiplyScalar(-.8);p.cool=1.2;}
+    if(p.life<=0)scene.remove(p.g);return p.life>0;});
+}
+// Атаки Стража
+function attacks(dt){
+  const head=camera.getWorldPosition(V());hp=Math.min(100,hp+dt);
+  if(!boss&&!dead&&stun<=0&&(atk-=dt)<=0){atk=3;
+    if(++shots%4===0){const x=P[0].p.x,z=P[0].p.z;waveR=.5;
+      wave=wave||new THREE.Mesh(new THREE.TorusGeometry(1,.04,6,48),glow(0xff5522));
+      wave.position.set(x,floorY(x,z)+.15,z);wave.rotation.x=Math.PI/2;scene.add(wave);wave.on=true;wave.hit=false;sfx(80,30,1,'sawtooth',.3);}
+    else for(const off of [-.6,0,.6]){const m=new THREE.Mesh(new THREE.IcosahedronGeometry(.12,0),glow(0xcc55ff));m.position.copy(P[0].p);scene.add(m);
+      const v=target().sub(P[0].p).normalize().multiplyScalar(6);v.x+=off;bolts.push({m,v,life:5});}
+  }
+  bolts=bolts.filter(o=>{o.life-=dt;o.m.position.addScaledVector(o.v,dt);
+    if(o.m.position.distanceTo(head)<.5){hurtPlayer(10);o.life=0;}
+    for(const t of team)if(!t.down&&o.m.position.distanceTo(t.g.position.clone().add(V().set(0,1.2,0)))<.6){t.down=8;o.life=0;}
+    if(o.life<=0)scene.remove(o.m);return o.life>0;});
+  if(wave&&wave.on){waveR+=6*dt;wave.scale.set(waveR,waveR,1);
+    const d=Math.hypot(head.x-wave.position.x,head.z-wave.position.z);
+    if(!wave.hit&&Math.abs(d-waveR)<.4&&rig.position.y-floorY(head.x,head.z)<.3){wave.hit=true;hurtPlayer(20);}
+    if(waveR>15){wave.on=false;scene.remove(wave);}}
+}
+let boss=null;
+const targets=()=>boss?boss.parts.filter(t=>t.phase===boss.phase&&t.hp>0):[];
+function crystal(g,r,m,x=0,y=0,z=0){const o=new THREE.Mesh(new THREE.OctahedronGeometry(r),m);o.position.set(x,y,z);g.add(o);return o;}
+function makeBoss(){
+  const g=new THREE.Group(),dark=mat(0x241a3a,0x0a0418),gem=mat(0xff3377,0xaa1144),edge=mat(0xd0a850);
+  g.position.set(0,10,-32);scene.add(g);
+  const body=new THREE.Group();g.add(body);
+  crystal(body,1,dark).scale.set(1,1.8,.7);crystal(body,.6,dark,0,2.3,0);crystal(body,.25,gem,0,.2,.75);
+  for(const x of [-.2,.2])orb(body,[x,2.35,.45],.08,gem);
+  for(let i=0;i<7;i++){const a=i/6*Math.PI;crystal(body,.22,edge,Math.cos(a)*1.3,2.4+Math.sin(a)*.9,-.3).scale.y=2.5;}
+  const halo=new THREE.Mesh(new THREE.TorusGeometry(2,.07,8,48),edge);body.add(halo);
+  const cloak=new THREE.Mesh(new THREE.LatheGeometry([[.05,-.4],[1.9,-3.4],[1.2,-1.6],[.8,.4],[1.1,1.2],[.3,1.7]].map(p=>new THREE.Vector2(...p)),24),mat(0x3a1452,0x100420));
+  cloak.material.side=THREE.DoubleSide;cloak.position.z=-.35;body.add(cloak);
+  for(const x of [-1,1]){orb(body,[x*1.25,1.35,0],.5,dark);for(let i=0;i<3;i++)crystal(body,.2,gem,x*(1.25+i*.25),1.85-i*.12,0).scale.y=2.6-i*.6;
+    limb(body,[x*.6,1.2,.3],[0,.2,.7],.08,edge);}
+  const gears=[[-1.8,.2,.7],[1.9,-.4,.55],[0,-1.4,.45]].map(([x,y,r])=>{const w=new THREE.Group();w.position.set(x,y,-.6);body.add(w);
+    w.add(new THREE.Mesh(new THREE.TorusGeometry(r,.09,10,32),edge));
+    for(let i=0;i<10;i++){const a=i*Math.PI/5,c=Math.cos(a),n=Math.sin(a);limb(w,[c*r,n*r,0],[c*(r+.22),n*(r+.22),0],.06,edge);if(i%2)limb(w,[0,0,0],[c*r,n*r,0],.035,edge);}
+    return w;});
+  boss={gears,g,halo,phase:1,t:0,atk:3,parts:[]};
+  const add=(phase,hp,r,build)=>{const m=new THREE.Group();build(m);scene.add(m);m.visible=phase===1;
+    const t={phase,hp,r,m,pos:m.position,cd:0,hurt(d){if(t.hp<=0||boss.phase!==phase)return;t.hp-=d;charge(d*.4);spark(t.pos,6,3);if(t.hp<=0)kill(t);}};boss.parts.push(t);};
+  for(let i=0;i<6;i++)add(1,20,.6,m=>crystal(m,.5,gem).scale.y=1.8);
+  for(let i=0;i<2;i++)add(2,80,1,m=>{crystal(m,.7,dark);for(const x of [-.5,0,.5])crystal(m,.22,edge,x,0,.8).scale.z=3;});
+  add(3,150,1.2,m=>crystal(m,.5,gem));
+  sfx(60,400,2,'sawtooth',.35);msg='АРХИТЕКТОР!';
+}
+function kill(t){t.m.visible=false;blast0(t.pos);sfx(700,50,.6,'sawtooth',.3);
+  if(targets().length)return;
+  boss.phase++;
+  if(boss.phase>3){msg='АРХИТЕКТОР ПОВЕРЖЕН!';for(let i=0;i<6;i++)spark(boss.g.position,150,8);endBoss();return;}
+  targets().forEach(x=>x.m.visible=true);msg=boss.phase===2?'Оторвите ему руки!':'Бейте в ядро!';}
+function endBoss(){if(!boss)return;scene.remove(boss.g);boss.parts.forEach(t=>scene.remove(t.m));boss=null;}
+let grabStart=null;
+function bossUpdate(dt){
+  if(!boss){
+    if(saved&&msg!=='АРХИТЕКТОР ПОВЕРЖЕН!'&&camera.getWorldPosition(V()).distanceTo(V().set(0,9,-32))<18){
+      makeBoss();dead=1e9;P.forEach(n=>{n.p.set(500,0,0);n.q.copy(n.p);});bones.forEach(b=>b.g.visible=false);}
+    return;}
+  const b=boss,head=camera.getWorldPosition(V());b.t+=dt;b.g.position.y=10+Math.sin(b.t)*.7;b.g.lookAt(head);b.halo.rotation.z+=dt*b.phase;b.gears.forEach((w,i)=>w.rotation.z+=dt*(i%2?-1:1)*b.phase);
+  targets().forEach((t,i)=>{t.cd-=dt;
+    if(b.phase===1){const a=b.t*.7+i*Math.PI/3;t.pos.set(Math.cos(a)*3.5,0,Math.sin(a)*3.5).add(b.g.position);}
+    else if(b.phase===2){const side=b.parts.indexOf(t)%2?1:-1,lunge=(b.t+side*2)%8<3;
+      const goal=lunge?head.clone():b.g.position.clone().add(V().set(side*4,0,2));
+      if(!hands.every(h=>h.boss===t))t.pos.addScaledVector(goal.sub(t.pos),Math.min(1,dt*1.2));t.m.lookAt(head);
+      if(lunge&&t.cd<=0&&t.pos.distanceTo(head)<1.2){hurtPlayer(15);t.cd=3;}}
+    else t.pos.copy(b.g.position).addScaledVector(head.clone().sub(b.g.position).normalize(),1);
+    t.m.rotation.y+=b.phase===1?dt*2:0;});
+  // ближний бой: удар рукой или духом
+  const fists=hands.map(h=>h.pos).concat(giant?giant.hands.map(g=>g.position):[]);
+  fists.forEach((p,i)=>{const last=b.last?.[i];const v=last?p.distanceTo(last)/dt:0;
+    for(const t of targets())if(v>2.5&&t.cd<=.5&&p.distanceTo(t.pos)<t.r+(i>1?.8:.2)){t.cd=.8;t.hurt(i>1?25:10);}});
+  if(b!==boss)return;b.last=fists.map(p=>p.clone());
+  // отрывание рук Архитектора двумя руками
+  hands.forEach(h=>{const grip=!!h.c.userData.src?.gamepad?.buttons[1]?.pressed;
+    if(!grip)h.boss=null;else if(!h.boss)h.boss=targets().find(t=>b.phase===2&&t.pos.distanceTo(h.pos)<1.3)||null;});
+  const [l,r]=hands,gapH=l.pos.distanceTo(r.pos);
+  if(l.boss&&l.boss===r.boss){grabStart??=gapH;spark(l.boss.pos,3,2);if(gapH-grabStart>.3){l.boss.hurt(999);l.boss=r.boss=null;grabStart=null;}}
+  else grabStart=null;
+  if(!boss)return;
+  if((b.atk-=dt)<=0){b.atk=4-b.phase;
+    for(let i=0;i<b.phase+2;i++){const m=new THREE.Mesh(new THREE.OctahedronGeometry(.18),glow(0xff3377));m.position.copy(b.g.position);scene.add(m);
+      const v=head.clone().sub(m.position).normalize().multiplyScalar(9);v.x+=(i-b.phase/2-.5)*1.2;bolts.push({m,v,life:6});}}
+}
+
+// Замок Архитектора: появляется после спасения планет
+const castle=new THREE.Group();castle.position.set(0,4,-45);castle.visible=false;scene.add(castle);
+{const stone=mat(0x2a2438,0x0a0614),lit=mat(0x9933ff,0x7711dd);
+ const rock=cone(castle,10,0,11,mat(0x3a2c28));rock.position.y=-5;
+ for(const [x,z,h,r] of [[0,0,16,3],[-7,2,10,1.8],[7,2,10,1.8],[-4,-5,12,1.5],[4,-5,12,1.5]]){
+   cone(castle,h,r,r*.8,stone).position.set(x,h/2,z);cone(castle,r*2.5,r*1.2,0,lit).position.set(x,h+r*1.25,z);
+   for(let y=2;y<h;y+=3)orb(castle,[x,y,z+r],.3,lit);}
+}
+
+// Звуки (синтез, без файлов)
+let ac=null, wind, rumble;
+function osc(type,f){const o=ac.createOscillator(),g=ac.createGain();o.type=type;o.frequency.value=f;g.gain.value=0;o.connect(g).connect(ac.destination);o.start();return g;}
+function initAudio(){if(ac)return ac.resume();ac=new AudioContext();wind=osc('sawtooth',90);rumble=osc('triangle',38);}
+function sfx(f,to,dur,type='square',vol=.12){if(!ac)return;const o=ac.createOscillator(),g=ac.createGain(),t=ac.currentTime;
+  o.type=type;o.frequency.setValueAtTime(f,t);o.frequency.exponentialRampToValueAtTime(to,t+dur);
+  g.gain.setValueAtTime(vol,t);g.gain.exponentialRampToValueAtTime(.001,t+dur);o.connect(g).connect(ac.destination);o.start(t);o.stop(t+dur);}
+
+// Планеты: мы стоим на первой, вторая падает сверху
+const R1=80,R2=40;
+const ground=new THREE.Mesh(new THREE.IcosahedronGeometry(R1,5),mat(0x3d5a45));ground.position.y=-R1-.1;scene.add(ground);
+const floorY=(x,z)=>Math.sqrt(Math.max(0,R1*R1-x*x-z*z))-R1;
+const planet=new THREE.Mesh(new THREE.IcosahedronGeometry(R2,4),mat(0x9a4a2a,0x220800));scene.add(planet);
+let gap=60, over=0, time=0, hudT=0, msg='';
+// Тиммейты с лучами
+function figure(g,m,name){
+  const w=name==='Тихон'?1.35:name==='Лада'?.85:1, skin=mat(0xd9a07a);
+  const torso=new THREE.Mesh(new THREE.LatheGeometry([[0,.82],[.15,.85],[.13,1.05],[.24,1.35],[.2,1.5],[.07,1.56],[0,1.56]].map(p=>new THREE.Vector2(p[0]*w,p[1])),14),m);
+  g.add(torso); orb(g,[0,1.7,0],.13,skin); orb(g,[0,1.76,-.03],.14,name==='Тихон'?lime:armor);
+  for(const x of [-.045,.045])orb(g,[x,1.72,.12],.017,core);
+  for(const s of [-1,1]){
+    limb(g,[.11*s,.88,0],[.15*s,.46,.02],.085*w,armor);limb(g,[.15*s,.46,.02],[.17*s,.08,0],.065*w,m);box(.14,.09,.26,brass,.17*s,.05,.05,g);
+    orb(g,[.27*w*s,1.43,0],.1*w,brass);limb(g,[.28*w*s,1.43,0],[.45*s,1.65,.05],.065*w,m);limb(g,[.45*s,1.65,.05],[.3*s,1.95,.08],.05*w,armor);orb(g,[.3*s,1.98,.08],.06,skin);}
+  if(name==='Ярна'){box(.3,.4,.16,brass,0,1.3,-.25,g);const r=new THREE.Mesh(new THREE.TorusGeometry(.27,.025,8,28),core);r.position.set(0,1.4,-.36);g.add(r);}
+  if(name==='Тихон'){orb(g,[0,1.62,.09],.09,lime);for(const s of [-1,1])for(const i of [0,1]){const c=cone(g,.3-i*.08,.06,0,lime);c.position.set(s*(.38+i*.09),1.62,-.05);c.rotation.z=-s*(.3+i*.4);}}
+  if(name==='Лада'){const c=new THREE.Mesh(new THREE.CylinderGeometry(.22,.48,1.1,16,1,true,Math.PI/2,Math.PI),mat(0xb02a18,0x300500));c.material.side=THREE.DoubleSide;c.position.set(0,.95,-.08);g.add(c);
+    for(const x of [-.08,0,.08]){const f=cone(g,.22+(x?0:.1),.045,0,brass);f.position.set(x,1.94,-.06);}}
+}
+const team=[['Ярна',0xb060ff,-5,-5],['Тихон',0x88ddff,5,-5],['Лада',0xffaa33,0,6]].map(([name,color,x,z])=>{
+  const g=new THREE.Group(),m=mat(color,0x222222);g.position.set(x,floorY(x,z),z);scene.add(g);
+  figure(g,m,name);
+  const beam=new THREE.Mesh(new THREE.CylinderGeometry(.12,.12,1,8,1,true),new THREE.MeshBasicMaterial({color,transparent:true,opacity:.5,blending:THREE.AdditiveBlending,depthWrite:false}));
+  scene.add(beam);return {name,g,beam,down:0};});
+// Табло на левой руке
+const cv=document.createElement('canvas');cv.width=512;cv.height=192;const cx=cv.getContext('2d'),tex=new THREE.CanvasTexture(cv);
+const hud=new THREE.Sprite(new THREE.SpriteMaterial({map:tex,depthTest:false}));hud.scale.set(.32,.12,1);scene.add(hud);
+function resetWorld(){clearUlt();endBoss();bones.forEach(b=>b.g.visible=true);gap=60;over=0;msg='';hp=100;saved=false;castle.visible=false;endGiant();team.forEach(t=>t.down=0);}
+function target(){const up=team.filter(t=>!t.down);
+  if(up.length&&Math.floor(time/15)%2)return up[Math.floor(time/30)%up.length].g.position.clone().add(V().set(0,1.4,0));
+  return camera.getWorldPosition(V());}
+function world(dt){
+  time+=dt;
+  if(cockpit){const yaw=new THREE.Euler().setFromQuaternion(camera.quaternion,'YXZ').y;
+    const d=Math.atan2(Math.sin(yaw-cockpit.rotation.y),Math.cos(yaw-cockpit.rotation.y));
+    cockpit.rotation.y+=d*Math.min(1,10*dt);cockpit.position.copy(camera.position);}
+  const bottom=5+gap*.25+(saved?25:0);planet.position.set(0,bottom+R2,0);planet.rotation.y+=dt*.02;
+  let holding=0;
+  for(const t of team){
+    if(t.down)t.down=Math.max(0,t.down-dt);
+    else{holding++;if(!dead&&stun<=0&&P[0].p.distanceTo(t.g.position.clone().add(V().set(0,1,0)))<2){t.down=8;sfx(400,60,.5,'sawtooth');spark(P[0].p,80,3);}}
+    t.g.rotation.z=t.down?Math.PI/2:0;t.beam.visible=!t.down;
+    const a=t.g.position.clone().add(V().set(0,2,0)),d=planet.position.clone().sub(a),len=d.length()-R2;d.normalize();
+    t.beam.position.copy(a).addScaledVector(d,len/2);t.beam.scale.y=len;t.beam.quaternion.setFromUnitVectors(Y,d);
+  }
+  let pushing=0;
+  for(const h of hands)if(h.pos.distanceTo(planet.position)<R2+.6){pushing++;buzz(h,.5,30);if(Math.random()<.5)spark(h.pos,4,2);}
+  const head=camera.getWorldPosition(V()).sub(planet.position);
+  if(head.length()<R2+.4)rig.position.addScaledVector(head.clone().normalize(),R2+.4-head.length());
+  if(over){over-=dt;if(over<=0){resetWorld();reset();}}
+  else if(!saved){gap+=(-1.2+holding*.3+pushing*1.5)*dt;
+    if(gap<=0){over=6;msg='СТОЛКНОВЕНИЕ!';flash.intensity=20;sfx(120,20,3,'sawtooth',.4);}
+    if(gap>=100){gap=100;saved=true;castle.visible=true;msg='Летите к замку!';[523,659,784].forEach((f,i)=>setTimeout(()=>sfx(f,f,.6,'sine',.2),i*180));}}
+  if(ac){rumble.gain.value=Math.max(0,(100-gap)/100)*.15+pushing*.05;wind.gain.value=Math.min(flyVel.length()/8,1)*.04;}
+  hands.forEach(h=>{if(h.c.userData.src?.handedness==='left')hud.position.copy(h.pos).add(V().set(0,.12,0));});
+  if((hudT-=dt)<0){hudT=.3;cx.fillStyle='#101030';cx.fillRect(0,0,512,192);cx.fillStyle=gap<25?'#ff5555':'#fff';cx.font='38px sans-serif';
+    cx.fillText(msg||'Зазор: '+Math.round(gap)+'%',20,52);cx.fillText('Команда '+holding+'/3   '+(ult>=100?'УЛЬТА: стик!':'Ульта '+Math.floor(ult)+'%'),20,104);cx.fillStyle=hp<30?'#ff5555':'#fff';cx.fillText('Вы: '+Math.ceil(hp)+(boss?'   Фаза: '+boss.phase+'/3':'   Страж: '+Math.ceil(ehp)),20,160);tex.needsUpdate=true;}
+}
+
+// Свет и детали команды
+scene.add(new THREE.HemisphereLight(0x99bbff,0x331a10,.55));
+const rim=new THREE.DirectionalLight(0x66aaff,.8);rim.position.set(-4,3,5);scene.add(rim);
+function hoop(g,y,r,m){const o=new THREE.Mesh(new THREE.TorusGeometry(r,.022,8,28),m);o.rotation.x=Math.PI/2;o.position.y=y;g.add(o);}
+team.forEach(t=>{const g=t.g,glowM=mat(0xffffff,0x6688aa);hoop(g,1.02,.17,brass);hoop(g,1.53,.1,brass);
+  orb(g,[0,1.38,.22],.055,glowM);box(.2,.035,.03,glowM,0,1.72,.125,g);
+  for(const x of [-1,1]){orb(g,[x*.15,.46,.07],.075,brass);orb(g,[x*.45,1.65,.05],.085,brass);box(.06,.25,.04,glowM,x*.11,1.2,.19,g);}});
+hoop(bones[0].g,-.05,.24,core);hoop(bones[0].g,.24,.2,brass);
+// Ультимативные приёмы (нажать на стик)
+let ult=0, ultT=0, nova=null, rockets=[];
+function charge(d){if(ultT<=0)ult=Math.min(100,ult+d);}
+function clearUlt(){rockets.forEach(r=>scene.remove(r.m));rockets=[];if(nova){scene.remove(nova.m);nova=null;}ultT=0;}
+function ultimate(dt){
+  if(ultT>0)ultT-=dt;else ult=Math.min(100,ult+dt);
+  const head=camera.getWorldPosition(V()),aim=()=>targets()[0]?.pos||P[0].p;
+  const press=hands.some(h=>h.c.userData.src?.gamepad?.buttons[3]?.pressed);
+  if(press&&ult>=100){ult=0;ultT=6;sfx(80,900,1.5,'sawtooth',.35);hands.forEach(h=>buzz(h,1,600));
+    if(hero===0)for(let i=0;i<24;i++){const m=new THREE.Group();limb(m,[0,0,-.15],[0,0,.15],.05,steel);orb(m,[0,0,.17],.05,core);
+      m.position.copy(head).add(V().set((i%6-2.5)*.5,.4+Math.floor(i/6)*.3,1));scene.add(m);
+      rockets.push({m,v:V().set((i%6-2.5),3,0),wait:i*.08,life:6});}
+    if(hero===1){for(let i=0;i<12;i++){const k=i*Math.PI/6,old=pets;pets=[];summon(head.clone().add(V().set(Math.cos(k)*1.5,0,Math.sin(k)*1.5)));pets=old.concat(pets);}
+      if(!giant){giant=makeGiant();giantT=20;}}
+    if(hero===2){const m=new THREE.Mesh(new THREE.SphereGeometry(1,32,20),glow(0xffaa33));m.material.side=THREE.DoubleSide;m.material.opacity=.35;
+      m.position.copy(head);scene.add(m);nova={m,r:1,done:new Set()};}}
+  rockets=rockets.filter(r=>{if((r.wait-=dt)>0)return true;r.life-=dt;
+    const to=aim().clone().sub(r.m.position);r.v.addScaledVector(to.clone().normalize(),30*dt).clampLength(0,12);
+    if(to.length()<2)r.v.copy(to).normalize().multiplyScalar(12);
+    r.m.position.addScaledVector(r.v,dt);r.m.lookAt(aim());spark(r.m.position,1,.4);
+    if(to.length()<.5){targets()[0]?.hurt(15);hit(0,r.v.clone().normalize(),.05);r.life=0;}
+    if(r.life<=0)scene.remove(r.m);return r.life>0;});
+  if(nova){nova.r+=12*dt;nova.m.scale.setScalar(nova.r);
+    for(const t of targets())if(!nova.done.has(t)&&t.pos.distanceTo(nova.m.position)<nova.r){nova.done.add(t);t.hurt(90);}
+    if(!nova.done.has('s')&&P[0].p.distanceTo(nova.m.position)<nova.r){nova.done.add('s');hurtEnemy(80);blast0(P[0].p);}
+    if(nova.r>30){scene.remove(nova.m);nova=null;}}
+}
+
+const flyVel=V(), clock=new THREE.Clock(), Q=new THREE.Quaternion();
+renderer.setAnimationLoop(()=>{
+  const dt=Math.min(clock.getDelta(),.033); if(!dt)return;
+  scene.updateMatrixWorld(true);
+  // Полёт
+  let thrust=false;
+  for(const h of hands){h.c.getWorldPosition(h.pos);
+    const t=h.c.userData.src?.gamepad?.buttons[0]?.value||0; if(t<.1)continue;
+    const d=V().set(0,0,-1).applyQuaternion(h.c.getWorldQuaternion(Q));
+    flyVel.addScaledVector(d,t*H().fly*(dark>0?1.8:1)*dt); thrust=true;
+    spark(h.pos,4,.5,d.clone().multiplyScalar(-3)); buzz(h,.15*t,30);}
+  if(!thrust)flyVel.multiplyScalar(Math.exp(-1.2*dt));
+  flyVel.clampLength(0,8); rig.position.addScaledVector(flyVel,dt);
+  let turned=false;
+  for(const h of hands){const src=h.c.userData.src,ax=src?.gamepad?.axes;if(!ax)continue;
+    const x=ax[2]||0,z=ax[3]||0;
+    if(src.handedness==='right'){
+      if(Math.abs(x)>.7&&!h.snap){const a=-Math.sign(x)*Math.PI/6,p=camera.getWorldPosition(V()),y=rig.position.y;
+        rig.position.sub(p).applyAxisAngle(Y,a).add(p);rig.position.y=y;rig.rotation.y+=a;h.snap=true;sfx(300,500,.08,'sine');}
+      if(Math.abs(x)<.3)h.snap=false;
+    }else if(Math.hypot(x,z)>.15&&rig.position.y<floorY(rig.position.x,rig.position.z)+.2){
+      const f=camera.getWorldDirection(V());f.y=0;f.normalize();
+      rig.position.addScaledVector(f,-z*3*dt).addScaledVector(V().set(-f.z,0,f.x),x*3*dt);
+      rig.position.y=floorY(rig.position.x,rig.position.z);
+    }}
+  rig.position.y=Math.max(rig.position.y,floorY(rig.position.x,rig.position.z));
+  const speed=flyVel.length(), localVel=flyVel.clone().applyAxisAngle(Y,-rig.rotation.y);
+  lines.material.opacity=Math.min(speed/6,.8);
+  lp.forEach((p,i)=>{p.addScaledVector(localVel,-2*dt);
+    for(const [k,m,r] of [['x',0,6],['y',1.5,4],['z',0,6]]){if(p[k]>m+r)p[k]-=2*r;if(p[k]<m-r)p[k]+=2*r;}
+    p.toArray(la,i*6);p.clone().addScaledVector(localVel,.07).toArray(la,i*6+3);});
+  lg.attributes.position.needsUpdate=true;
+  // Захват (в тёмной форме Зенит хватает издалека)
+  for(const h of hands){
+    const fwd=V().set(0,0,-1).applyQuaternion(h.c.getWorldQuaternion(Q));
+    const grip=!!h.c.userData.src?.gamepad?.buttons[1]?.pressed;
+    if(grip&&!h.was){let bd=H().reach;h.reach=0;P.forEach((n,i)=>{const d=n.p.distanceTo(h.pos);if(d<bd){bd=d;h.held=i;}});
+      if(h.held<0&&dark>0){const ray=new THREE.Ray(h.pos,fwd);bd=.4;
+        P.forEach((n,i)=>{const d=ray.distanceToPoint(n.p);if(d<bd){bd=d;h.held=i;h.reach=n.p.distanceTo(h.pos);}});}
+      if(h.held>=0){sfx(250,120,.1);buzz(h,.4,100);hands.forEach(x=>x.start=hands[0].pos.distanceTo(hands[1].pos));}}
+    if(!grip)h.held=-1; h.was=grip;
+    h.target.copy(h.pos).addScaledVector(fwd,h.held>=0?h.reach:0);
+  }
+  abilities(dt);
+  world(dt);
+  attacks(dt);
+  bossUpdate(dt);
+  ultimate(dt);
+  // Физика
+  const grabbed=hands.some(h=>h.held>=0); if(grabbed)stun=Math.max(stun,1.5);
+  P.forEach((n,i)=>{const h=hands.find(h=>h.held===i);n.pin=!!h;
+    const v=n.p.clone().sub(n.q).multiplyScalar(.99).clampLength(0,.15);n.q.copy(n.p);
+    if(h)n.p.copy(h.target);else{n.p.add(v);n.p.y=Math.max(n.p.y,floorY(n.p.x,n.p.z)+.05);}});
+  stun-=dt;
+  if(dead>0){dead-=dt;if(dead<=0&&!grabbed)reset();else if(dead<=0)dead=.1;}
+  else if(stun>0)anchor.copy(P[0].p).sub(REST[0]);
+  else{
+    const to=target().sub(anchor.clone().add(REST[0]));
+    if(to.length()>1.5)anchor.addScaledVector(to.normalize(),.5*dt);
+    P.forEach((n,i)=>{if(loosePart(i))return;
+      const d=anchor.clone().add(REST[i]).sub(n.p).multiplyScalar(2*dt);n.p.add(d);n.q.addScaledVector(d,.8);});
+  }
+  for(let k=0;k<10;k++)for(const l of links){const a=P[l.a],b=P[l.b],d=b.p.clone().sub(a.p),len=d.length()||.001;
+    const wa=a.pin?0:1,wb=b.pin?0:1;if(!(wa+wb))continue;
+    d.multiplyScalar((len-l.len)/len/(wa+wb));a.p.addScaledVector(d,wa);b.p.addScaledVector(d,-wb);}
+  // Отрывание: с натяжением перед разрывом
+  hands.forEach((h,i)=>{const o=hands[1-i],s=jointOf[h.held];
+    if(s===undefined||torn[s]||o.held<0||JOINT[s].p.includes(o.held))return;
+    const pull=(h.pos.distanceTo(o.pos)-h.start)/(dark>0?.15:.3); if(pull<.2)return;
+    spark(P[JOINT[s].at].p,Math.ceil(pull*5),1.5); buzz(h,Math.min(pull,1)*.6,30); buzz(o,Math.min(pull,1)*.6,30);
+    if(pull>=1)tear(s);});
+  for(const [k,j] of JOINT.entries())if(torn[k]&&Math.random()<.1){spark(P[j.at].p,6,1.5);spark(P[0].p,2,1);}
+  // Отрисовка
+  for(const b of bones){const A=P[b.a].p,B=P[b.b].p;b.g.position.copy(A).add(B).multiplyScalar(.5);
+    b.g.quaternion.setFromUnitVectors(Y,B.clone().sub(A).normalize());}
+  sv.forEach((s,j)=>{if(s.life<=0)return;s.life-=dt;
+    if(s.life<=0)sp[j*3]=sp[j*3+1]=sp[j*3+2]=9999;else{sp[j*3]+=s.v.x*dt;sp[j*3+1]+=s.v.y*dt;sp[j*3+2]+=s.v.z*dt;}});
+  sg.attributes.position.needsUpdate=true;
+  flash.intensity*=Math.exp(-6*dt); ring.scale.multiplyScalar(1+5*dt); ring.material.opacity*=Math.exp(-5*dt);
+  ring.lookAt(camera.getWorldPosition(V()));
+  renderer.render(scene,camera);
+});
+document.querySelectorAll('[data-hero]').forEach(btn=>btn.onclick=async()=>{
+  if(!navigator.xr)return alert('Откройте страницу в браузере Quest по https');
+  try{const session=await navigator.xr.requestSession('immersive-vr',{optionalFeatures:['local-floor']});
+    hero=+btn.dataset.hero;setupHero();cannons();reset();ult=0;atk=5;dead=stun=0;rig.position.set(0,0,0);flyVel.set(0,0,0);
+    initAudio();resetWorld();rig.rotation.y=0;
+    await renderer.xr.setSession(session);}catch(e){alert(e.message);}
+});
+</script></html>
